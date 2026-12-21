@@ -1,0 +1,51 @@
+{
+  "name": "@revolist/supabase-connector",
+  "version": "0.1.0",
+  "description": "Typed Supabase Data API adapter for editable tables",
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": "^22.12.0 || >=24"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run src",
+    "prepack": "pnpm build"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "vitest": "^5.0.4"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/revolist/supabase-connector.git"
+  },
+  "homepage": "https://github.com/revolist/supabase-connector#readme",
+  "bugs": {
+    "url": "https://github.com/revolist/supabase-connector/issues"
+  },
+  "keywords": [
+    "supabase",
+    "postgrest",
+    "postgresql",
+    "revogrid",
+    "data-grid",
+    "typescript"
+  ],
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
+  },
+  "packageManager": "pnpm@10.25.0"
+}
