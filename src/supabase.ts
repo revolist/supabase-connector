@@ -271,16 +271,20 @@ async function requestPage<Row>(
   const headers = { Prefer: 'count=exact' };
   const response = await request(url, { headers, signal });
   const range = readPageRange(response);
-  if (
-    response.status === 416 &&
-    range &&
-    range.start === undefined &&
-    offset >= range.total
-  ) {
-    return { data: [], total: range.total };
-  }
   if (!response.ok) {
-    throw await responseError(response);
+    const error = await responseError(response);
+    // Only PostgREST's range error confirms an empty page. A gateway or
+    // custom database error may otherwise share this status and header.
+    if (
+      response.status === 416 &&
+      error.code === 'PGRST103' &&
+      range &&
+      range.start === undefined &&
+      offset >= range.total
+    ) {
+      return { data: [], total: range.total };
+    }
+    throw error;
   }
   const data = await readRows<Row>(response);
   if (

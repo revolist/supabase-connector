@@ -49,6 +49,15 @@ function createFixture() {
       res.end();
       return;
     }
+    if (url.pathname === '/gateway/rest/v1/failed_tasks') {
+      send(
+        res,
+        { code: 'CUSTOM_SCOPE_EXPIRED', message: 'Authorization scope invalid' },
+        416,
+        { 'Content-Range': '*/4' },
+      );
+      return;
+    }
     expect(url.pathname).toBe('/gateway/rest/v1/tasks');
     expect(url.searchParams.get('select')).toBe('*');
     const owner =
@@ -76,11 +85,19 @@ function createFixture() {
         const offset = Number(url.searchParams.get('offset'));
         const limit = Number(url.searchParams.get('limit'));
         const data = sorted.slice(offset, offset + limit);
-        send(res, data, offset > sorted.length ? 416 : 200, {
-          'Content-Range': data.length
-            ? `${offset}-${offset + data.length - 1}/${sorted.length}`
-            : `*/${sorted.length}`,
-        });
+        const outOfRange = offset > sorted.length;
+        send(
+          res,
+          outOfRange
+            ? { code: 'PGRST103', message: 'Requested range not satisfiable' }
+            : data,
+          outOfRange ? 416 : 200,
+          {
+            'Content-Range': data.length
+              ? `${offset}-${offset + data.length - 1}/${sorted.length}`
+              : `*/${sorted.length}`,
+          },
+        );
       } else {
         expect(key).toBeDefined();
         send(
@@ -199,6 +216,17 @@ it('uses real HTTP for scoped paging, CRUD, optimistic rejection and server-valu
     ).resolves.toBeNull();
     await expect(tasks.delete('private')).resolves.toBeNull();
     expect(fixture.writes()).toBe(0);
+    const batch = {
+      title: 'bad batch',
+      toJSON: () => [{ title: 'One' }, { title: 'Two' }],
+    };
+    await expect(tasks.insert(batch)).rejects.toThrow(TypeError);
+    const changedKey = {
+      title: 'bad key',
+      toJSON: () => ({ id: 'b', title: 'Changed' }),
+    };
+    await expect(tasks.update('a', changedKey)).rejects.toThrow(TypeError);
+    expect(fixture.writes()).toBe(0);
     const original = await tasks.get('a');
     expect(original?.title).toBe('Same');
     let optimistic = { ...original!, title: 'denied' };
@@ -246,7 +274,18 @@ it('uses real HTTP for scoped paging, CRUD, optimistic rejection and server-valu
       primaryKey: 'id',
     });
     await expect(redirect.get('a')).rejects.toThrow();
+    await expect(redirect.update('a', { title: 'not sent' })).rejects.toThrow();
     expect(fixture.redirected()).toBe(0);
+    expect(fixture.writes()).toBe(3);
+    const failed = connector.table<Task>({
+      table: 'failed_tasks',
+      primaryKey: 'id',
+    });
+    await expect(failed.list({ offset: 5, limit: 2 })).rejects.toMatchObject({
+      status: 416,
+      code: 'CUSTOM_SCOPE_EXPIRED',
+      message: 'Authorization scope invalid',
+    });
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve())),

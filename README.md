@@ -50,8 +50,10 @@ has permission to write, use `insert`, `update`, and `delete`.
 An update or delete returns `null` when no row matches under the current
 permissions. The connector appends the primary key to the sort for stable
 page ordering and checks the exact `Content-Range` against the requested
-offset and result length. Keep the requested page size within the project's
-Data API row limit. Exact counts and offset pagination can be expensive on
+offset and result length. An out-of-range HTTP 416 is treated as an empty
+page only when it carries PostgREST's `PGRST103` range error and a matching
+exact total. Other HTTP errors are surfaced to the application. Keep the
+requested page size within the project's Data API row limit. Exact counts and offset pagination can be expensive on
 large tables; they are not a snapshot of a changing dataset.
 
 ### Authorization and writes

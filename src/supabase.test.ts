@@ -86,7 +86,7 @@ describe('Supabase table connector', () => {
     const { request, tasks } = setup();
     request.mockResolvedValueOnce(
       Response.json(
-        {},
+        { code: 'PGRST103', message: 'Requested range not satisfiable' },
         {
           status: 416,
           headers: { 'Content-Range': '*/4' },
@@ -320,5 +320,43 @@ describe('Exact empty and invalid pages', () => {
       status: 416,
       code: 'PGRST103',
     });
+  });
+});
+
+describe('Out-of-range HTTP error provenance', () => {
+  it('only treats a genuine range error as an empty page and consumes the error body', async () => {
+    const { request, tasks } = setup();
+    const headers = { 'Content-Range': '*/4' };
+    const rangeError = Response.json(
+      { code: 'PGRST103', message: 'Requested range not satisfiable' },
+      { status: 416, headers },
+    );
+    request
+      .mockResolvedValueOnce(rangeError)
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'CUSTOM_SCOPE_EXPIRED', message: 'Authorization scope invalid' },
+          { status: 416, headers },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response('gateway failure', { status: 416, headers }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'PGRST103', message: 'Internal server error' },
+          { status: 500, headers },
+        ),
+      );
+    const query = { offset: 5, limit: 2 };
+    await expect(tasks.list(query)).resolves.toEqual({ data: [], total: 4 });
+    expect(rangeError.bodyUsed).toBe(true);
+    await expect(tasks.list(query)).rejects.toMatchObject({
+      status: 416,
+      code: 'CUSTOM_SCOPE_EXPIRED',
+      message: 'Authorization scope invalid',
+    });
+    await expect(tasks.list(query)).rejects.toMatchObject({ status: 416 });
+    await expect(tasks.list(query)).rejects.toMatchObject({ status: 500, code: 'PGRST103' });
   });
 });
