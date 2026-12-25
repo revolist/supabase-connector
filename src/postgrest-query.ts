@@ -77,10 +77,35 @@ export function addPage(
   addFilters(url, filters);
 }
 
-export function readTotal(response: Response): number | undefined {
-  const match = /^(?:\*|\d+-\d+)\/(\d+)$/.exec(
+/** PostgREST reports an inclusive range, or '*' for an empty result. */
+export function readPageRange(
+  response: Response,
+):
+  | { total: number; start: number; end: number }
+  | { total: number; start?: undefined; end?: undefined }
+  | undefined {
+  const match = /^(?:(\d+)-(\d+)|\*)\/(\d+)$/.exec(
     response.headers.get('content-range') ?? '',
   );
-  const total = match ? Number(match[1]) : NaN;
-  return Number.isSafeInteger(total) ? total : undefined;
+  if (!match) {
+    return undefined;
+  }
+  const total = Number(match[3]);
+  if (!Number.isSafeInteger(total)) {
+    return undefined;
+  }
+  if (match[1] === undefined) {
+    return { total };
+  }
+  const start = Number(match[1]);
+  const end = Number(match[2]);
+  if (
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start > end ||
+    end >= total
+  ) {
+    return undefined;
+  }
+  return { total, start, end };
 }

@@ -49,7 +49,50 @@ With a read-only database role, use `list` and `get`. If the signed-in user
 has permission to write, use `insert`, `update`, and `delete`.
 An update or delete returns `null` when no row matches under the current
 permissions. The connector appends the primary key to the sort for stable
-page ordering.
+page ordering and checks the exact `Content-Range` against the requested
+offset and result length. Keep the requested page size within the project's
+Data API row limit. Exact counts and offset pagination can be expensive on
+large tables; they are not a snapshot of a changing dataset.
+
+### Authorization and writes
+
+A publishable key alone accesses the anonymous role, not the current
+authenticated user. For protected tables, use your existing Supabase Auth
+client and resolve the current session on every request:
+
+```ts
+getAccessToken: async () => {
+  const { data, error } = await supabaseAuthClient.auth.getSession();
+  if (error) throw error;
+  return data.session?.access_token ?? null;
+},
+```
+
+Here `supabaseAuthClient` is the application's own client, not a dependency
+of the connector. Gate signed-in screens in the host app and clear or
+recreate cached rows when the session or authorization scope changes.
+Configure and test grants and RLS for both `anon` and `authenticated`
+roles. For multi-user data, check row ownership in `SELECT`, `INSERT`,
+`UPDATE` (both `USING` and `WITH CHECK`) and `DELETE` policies.
+See [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+and [Row Level Security](https://supabase.com/docs/guides/database/postgres/row-level-security).
+Keep keys with elevated permissions out of browser bundles.
+
+Each mutation sends a single JSON row or patch. A patch must contain at
+least one serialized field and may not change the primary key. Writes request
+the server row representation, so the role also needs permission to read the
+affected row. Updates and deletes use PostgREST's
+[`handling=strict,max-affected=1`](https://docs.postgrest.org/en/stable/references/api/preferences.html#max-affected)
+guard; use a compatible gateway that accepts this preference. The connector
+does not retry or apply an optimistic change to your UI.
+
+Replace an optimistic row with the returned row on success (the server may
+normalize values or fill fields). Treat `null` on update/delete as not
+confirmed, and reconcile with a fresh read by the stable key. HTTP errors
+expose `SupabaseConnectorError.status` and `.code`. A timeout, network
+error or aborted request does not prove a mutation was rolled back; re-read
+before retrying a write. In particular, do not automatically retry an insert
+that might already have committed.
 
 ## Connect to a RevoGrid table
 
@@ -80,4 +123,11 @@ package for the generic table loader and pagination plugin if your app uses them
 
 ## Development
 
-Run `pnpm install`, `pnpm test`, and `pnpm build` from the package directory.
+Run `corepack pnpm install --frozen-lockfile`, `corepack pnpm test` and
+`corepack pnpm build` from the package directory. The pinned package
+manager is recorded in `package.json`.
+
+Tests include a loopback HTTP fixture with synthetic rows and tokens,
+including owner-scoped reads, denied mutations and application reconciliation.
+It is an HTTP contract test, not a live Supabase service or proof of a
+project's actual RLS configuration.

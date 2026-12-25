@@ -2,7 +2,7 @@ import {
   addFilters,
   addPage,
   checkIdentifier,
-  readTotal,
+  readPageRange,
 } from './postgrest-query.js';
 import type {
   ConnectorRequestOptions,
@@ -77,10 +77,34 @@ function readOne<Row>(rows: Row[]): Row | null {
   return rows[0] ?? null;
 }
 
-function checkValues(values: object): void {
+function checkValues(values: unknown): asserts values is object {
   if (!values || typeof values !== 'object' || Array.isArray(values)) {
     throw new TypeError('Expected values for one table row.');
   }
+}
+
+function checkUpdateValues(values: object, primaryKey: string): void {
+  if (Object.hasOwn(values, primaryKey) || !Object.keys(values).length) {
+    throw new TypeError(
+      'Updates require values and must preserve the primary key.',
+    );
+  }
+}
+
+/** Validate the actual wire payload, not just the input before serialization. */
+function serializeValues(values: unknown, primaryKey?: string): string {
+  checkValues(values);
+  if (primaryKey !== undefined) {
+    checkUpdateValues(values, primaryKey);
+  }
+  const body = JSON.stringify(values);
+  // A custom toJSON may turn one object into a batch (or change its key).
+  const serialized: unknown = body === undefined ? undefined : JSON.parse(body);
+  checkValues(serialized);
+  if (primaryKey !== undefined) {
+    checkUpdateValues(serialized, primaryKey);
+  }
+  return body;
 }
 
 function createRestUrl(input: string): URL {
@@ -204,12 +228,12 @@ function createTableWrites<
 > {
   return {
     async insert(values, options) {
-      checkValues(values);
+      const body = serializeValues(values);
       const row = await mutateRow<Row>(
         request,
         endpoint,
         { method: 'POST', signal: options?.signal },
-        values,
+        body,
       );
       if (row === null) {
         throw new Error('Supabase did not return the inserted row.');
@@ -217,17 +241,12 @@ function createTableWrites<
       return row;
     },
     async update(key, values, options) {
-      checkValues(values);
-      if (Object.hasOwn(values, primaryKey) || !Object.keys(values).length) {
-        throw new TypeError(
-          'Updates require values and must preserve the primary key.',
-        );
-      }
+      const body = serializeValues(values, primaryKey);
       return mutateRow<Row>(
         request,
         keyUrl(key),
         { method: 'PATCH', signal: options?.signal },
-        values,
+        body,
       );
     },
     delete(key, options) {
@@ -251,24 +270,32 @@ async function requestPage<Row>(
   addPage(url, query, primaryKey);
   const headers = { Prefer: 'count=exact' };
   const response = await request(url, { headers, signal });
-  const total = readTotal(response);
-  if (response.status === 416 && total !== undefined && offset >= total) {
-    return { data: [], total };
+  const range = readPageRange(response);
+  if (
+    response.status === 416 &&
+    range &&
+    range.start === undefined &&
+    offset >= range.total
+  ) {
+    return { data: [], total: range.total };
   }
   if (!response.ok) {
     throw await responseError(response);
   }
   const data = await readRows<Row>(response);
   if (
-    total === undefined ||
-    data.length !== Math.max(0, Math.min(limit, total - offset))
+    !range ||
+    data.length !== Math.max(0, Math.min(limit, range.total - offset)) ||
+    (data.length
+      ? range.start !== offset || range.end !== offset + data.length - 1
+      : range.start !== undefined)
   ) {
     throw new SupabaseConnectorError(
       'Supabase did not return a complete page with an exact total. Check the Data API row limit.',
       response.status,
     );
   }
-  return { data, total };
+  return { data, total: range.total };
 }
 
 async function mutateRow<Row>(
@@ -278,14 +305,13 @@ async function mutateRow<Row>(
     method,
     signal,
   }: { method: 'POST' | 'PATCH' | 'DELETE'; signal?: AbortSignal },
-  values?: object,
+  body?: string,
 ) {
   const preference =
     method === 'POST'
       ? 'return=representation'
       : 'return=representation,handling=strict,max-affected=1';
   const headers = { Prefer: preference };
-  const body = values === undefined ? undefined : JSON.stringify(values);
   const response = await request(url, { method, headers, body, signal });
   if (!response.ok) {
     throw await responseError(response);
