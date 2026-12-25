@@ -86,7 +86,7 @@ describe('Supabase table connector', () => {
     const { request, tasks } = setup();
     request.mockResolvedValueOnce(
       Response.json(
-        {},
+        { code: 'PGRST103', message: 'Requested range not satisfiable' },
         {
           status: 416,
           headers: { 'Content-Range': '*/4' },
@@ -184,5 +184,179 @@ describe('Supabase table connector', () => {
       message: 'permission denied',
     });
     expect(request).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Response and write integrity', () => {
+  it('rejects a response for the wrong offset even when it has the expected row count', async () => {
+    const { request, tasks } = setup();
+    request.mockResolvedValueOnce(
+      Response.json([task], { headers: { 'Content-Range': '0-0/5' } }),
+    );
+    await expect(tasks.list({ offset: 3, limit: 1 })).rejects.toThrow(
+      'complete page',
+    );
+  });
+
+  it('requires an exact nonempty range and accepts a short final or empty page', async () => {
+    const { request, tasks } = setup();
+    request
+      .mockResolvedValueOnce(
+        Response.json([task], { headers: { 'Content-Range': '*/5' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([task], { headers: { 'Content-Range': '4-5/5' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([task], { headers: { 'Content-Range': '4-4/5' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([], { headers: { 'Content-Range': '*/0' } }),
+      );
+    const last = { offset: 4, limit: 2 };
+    await expect(tasks.list(last)).rejects.toThrow('complete page');
+    await expect(tasks.list(last)).rejects.toThrow('complete page');
+    await expect(tasks.list(last)).resolves.toEqual({ data: [task], total: 5 });
+    await expect(tasks.list({ offset: 0, limit: 2 })).resolves.toEqual({
+      data: [],
+      total: 0,
+    });
+  });
+
+  it('rejects an empty serialized patch or a serialized primary-key change before requests', async () => {
+    const { request, tasks } = setup();
+    request.mockImplementation(async () => Response.json([task]));
+    await expect(tasks.update('a', { title: undefined })).rejects.toThrow(
+      'Updates require values',
+    );
+    const custom = {
+      title: 'Review',
+      toJSON: () => ({ id: 'b', title: 'Review' }),
+    };
+    await expect(tasks.update('a', custom)).rejects.toThrow(
+      'must preserve the primary key',
+    );
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('rejects an object serialized as a batch, null or undefined and serializes valid writes once', async () => {
+    const { request, tasks } = setup();
+    request.mockImplementation(async () => Response.json([task]));
+    for (const serialized of [
+      [{ title: 'One' }, { title: 'Two' }],
+      null,
+      undefined,
+    ]) {
+      const values = { title: 'Review', toJSON: () => serialized };
+      await expect(tasks.insert(values)).rejects.toThrow(
+        'Expected values for one table row',
+      );
+    }
+    expect(request).not.toHaveBeenCalled();
+    const toJSON = vi.fn(() => ({ title: 'Review' }));
+    await expect(
+      tasks.insert({ title: 'Review', toJSON } as Pick<Task, 'title'>),
+    ).resolves.toEqual(task);
+    expect(toJSON).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][1]?.body).toBe('{"title":"Review"}');
+  });
+});
+
+describe('Exact empty and invalid pages', () => {
+  it('accepts empty results but rejects contradictory empty metadata and malformed totals', async () => {
+    const { request, tasks } = setup();
+    request
+      .mockResolvedValueOnce(
+        Response.json([], { status: 206, headers: { 'Content-Range': '*/4' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([], { headers: { 'Content-Range': '3-3/4' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([], {
+          headers: { 'Content-Range': '*/9007199254740992' },
+        }),
+      )
+      .mockResolvedValueOnce(Response.json([]))
+      .mockResolvedValueOnce(
+        Response.json([], { headers: { 'Content-Range': 'bad/4' } }),
+      )
+      .mockResolvedValueOnce(
+        Response.json([], { headers: { 'Content-Range': '5-4/5' } }),
+      );
+    const query = { offset: 4, limit: 2 };
+    await expect(tasks.list(query)).resolves.toEqual({ data: [], total: 4 });
+    for (let i = 0; i < 5; i++) {
+      await expect(tasks.list(query)).rejects.toThrow('complete page');
+    }
+  });
+
+  it('does not convert a contradictory 416 response into a successful page', async () => {
+    const { request, tasks } = setup();
+    request
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'PGRST103' },
+          {
+            status: 416,
+            headers: { 'Content-Range': '0-0/4' },
+          },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'PGRST103' },
+          {
+            status: 416,
+            headers: { 'Content-Range': '*/4' },
+          },
+        ),
+      );
+    await expect(tasks.list({ offset: 5, limit: 1 })).rejects.toMatchObject({
+      status: 416,
+      code: 'PGRST103',
+    });
+    await expect(tasks.list({ offset: 2, limit: 1 })).rejects.toMatchObject({
+      status: 416,
+      code: 'PGRST103',
+    });
+  });
+});
+
+describe('Out-of-range HTTP error provenance', () => {
+  it('only treats a genuine range error as an empty page and consumes the error body', async () => {
+    const { request, tasks } = setup();
+    const headers = { 'Content-Range': '*/4' };
+    const rangeError = Response.json(
+      { code: 'PGRST103', message: 'Requested range not satisfiable' },
+      { status: 416, headers },
+    );
+    request
+      .mockResolvedValueOnce(rangeError)
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'CUSTOM_SCOPE_EXPIRED', message: 'Authorization scope invalid' },
+          { status: 416, headers },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response('gateway failure', { status: 416, headers }),
+      )
+      .mockResolvedValueOnce(
+        Response.json(
+          { code: 'PGRST103', message: 'Internal server error' },
+          { status: 500, headers },
+        ),
+      );
+    const query = { offset: 5, limit: 2 };
+    await expect(tasks.list(query)).resolves.toEqual({ data: [], total: 4 });
+    expect(rangeError.bodyUsed).toBe(true);
+    await expect(tasks.list(query)).rejects.toMatchObject({
+      status: 416,
+      code: 'CUSTOM_SCOPE_EXPIRED',
+      message: 'Authorization scope invalid',
+    });
+    await expect(tasks.list(query)).rejects.toMatchObject({ status: 416 });
+    await expect(tasks.list(query)).rejects.toMatchObject({ status: 500, code: 'PGRST103' });
   });
 });
