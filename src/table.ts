@@ -5,7 +5,17 @@ type Comparison = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte';
 
 export type TableFilter<Column extends string> =
   | { column: Column; operator: Comparison; value: string | number | boolean }
-  | { column: Column; operator: 'is'; value: null | boolean };
+  | { column: Column; operator: 'is'; value: null | boolean }
+  /** PostgreSQL wildcard patterns. PostgREST also treats * as %. */
+  | { column: Column; operator: 'like' | 'ilike'; value: string }
+  | {
+      column: Column;
+      operator: 'contains' | 'startsWith' | 'endsWith';
+      /** Literal text. Whitespace and wildcard characters are preserved. */
+      value: string;
+      /** Defaults to true. Case-insensitive matching uses the database collation. */
+      caseSensitive?: boolean;
+    };
 
 export interface TableQuery<Column extends string> {
   offset: number;

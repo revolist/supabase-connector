@@ -1,0 +1,24 @@
+services:
+  db:
+    image: postgres:17.12
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust
+    volumes:
+      - ./seed.sql:/docker-entrypoint-initdb.d/seed.sql:ro
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -h 127.0.0.1 -U postgres]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+  postgrest:
+    image: postgrest/postgrest:v14.8
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:35431:3000'
+    environment:
+      PGRST_DB_URI: postgres://connector_authenticator@db/postgres
+      PGRST_DB_SCHEMAS: connector_test
+      PGRST_DB_ANON_ROLE: connector_guest
+      PGRST_JWT_SECRET: local-fixture-only-unused-outside-integration-tests

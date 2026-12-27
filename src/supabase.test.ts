@@ -186,3 +186,147 @@ describe('Supabase table connector', () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('text filters', () => {
+  it('encodes wildcard patterns and literal text in the shared AND expression', async () => {
+    const { request, tasks } = setup();
+    request.mockResolvedValue(
+      Response.json([], {
+        headers: { 'Content-Range': '*/0' },
+      }),
+    );
+    const literal = ' a*"\\%_,()&+東京 ';
+    await tasks.list({
+      offset: 0,
+      limit: 10,
+      filters: [
+        { column: 'title', operator: 'ilike', value: 'A*_+&' },
+        {
+          column: 'title',
+          operator: 'contains',
+          value: literal,
+          caseSensitive: false,
+        },
+        { column: 'done', operator: 'is', value: null },
+      ],
+    });
+
+    const url = new URL(String(request.mock.calls[0][0]));
+    expect(url.searchParams.get('and')).toBe(
+      String.raw`(title.ilike."A*_+&",title.imatch." a\\*\"\\\\%_,\\(\\)&\\+東京 ",done.is.null)`,
+    );
+    expect(url.search).toContain('%2B%26');
+    expect(url.search).toContain('%E6%9D%B1%E4%BA%AC');
+    expect([...url.searchParams.keys()]).toEqual([
+      'select',
+      'offset',
+      'limit',
+      'order',
+      'and',
+    ]);
+  });
+
+  it.each([
+    { column: 'title,done', operator: 'like', value: '*' },
+    { column: 'title', operator: 'match', value: '.*' },
+    { column: 'title', operator: 'contains', value: null },
+    { column: 'title', operator: 'startsWith', value: false },
+    { column: 'title', operator: 'ilike', value: 42 },
+    {
+      column: 'title',
+      operator: 'endsWith',
+      value: 'a',
+      caseSensitive: 'false',
+    },
+    { column: 'title', operator: 'contains', value: 'a\u0000' },
+    { column: 'title', operator: 'like', value: '\uD800' },
+    { column: 'title', operator: 'eq', value: NaN },
+    { column: 'done', operator: 'is', value: 'null' },
+  ])(
+    'rejects invalid filters before token resolution or fetch (%j)',
+    async (filter) => {
+      const token = vi.fn(() => 'token');
+      const { request, tasks } = setup(token);
+      await expect(
+        tasks.list({
+          offset: 0,
+          limit: 10,
+          filters: [filter as never],
+        }),
+      ).rejects.toThrow(TypeError);
+      expect(token).not.toHaveBeenCalled();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['PGRST100', 'failed to parse logic tree', 'require PostgREST 10 or later'],
+    [undefined, 'failed to parse logic tree', 'require PostgREST 10 or later'],
+    [
+      '0A000',
+      'nondeterministic collation',
+      'does not support this literal text query',
+    ],
+  ])(
+    'reports unsupported literal filtering (%s) without retrying',
+    async (code, backendMessage, message) => {
+      const { request, tasks } = setup();
+      request.mockResolvedValue(
+        Response.json(
+          {
+            code,
+            message: backendMessage,
+          },
+          { status: 400 },
+        ),
+      );
+      const error = tasks.list({
+        offset: 0,
+        limit: 10,
+        filters: [{ column: 'title', operator: 'contains', value: '*' }],
+      });
+      await expect(error).rejects.toBeInstanceOf(SupabaseConnectorError);
+      await expect(error).rejects.toMatchObject({
+        status: 400,
+        code,
+        message: expect.stringContaining(message),
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('cancels a pattern search before token resolution and during fetch', async () => {
+    const token = vi.fn(() => 'token');
+    const { request, tasks } = setup(token);
+    const query = {
+      offset: 0,
+      limit: 10,
+      filters: [{ column: 'title', operator: 'contains', value: '*' }],
+    } as const;
+
+    const before = new AbortController();
+    before.abort();
+    await expect(
+      tasks.list(query, { signal: before.signal }),
+    ).rejects.toHaveProperty('name', 'AbortError');
+    expect(token).not.toHaveBeenCalled();
+
+    const during = new AbortController();
+    const started = Promise.withResolvers<void>();
+    request.mockImplementation(
+      (_url, init) =>
+        new Promise((_resolve, reject) => {
+          const signal = init?.signal;
+          signal?.addEventListener('abort', () => reject(signal.reason), {
+            once: true,
+          });
+          started.resolve();
+        }),
+    );
+    const pending = tasks.list(query, { signal: during.signal });
+    await started.promise;
+    during.abort();
+    await expect(pending).rejects.toHaveProperty('name', 'AbortError');
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+});

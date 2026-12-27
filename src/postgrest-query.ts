@@ -6,12 +6,60 @@ export function checkIdentifier(value: string): void {
   }
 }
 
-function encodeFilter({
-  column,
-  operator,
-  value,
-}: TableFilter<string>): string {
+function quoteFilterValue(value: string): string {
+  return `"${value.replace(/[\\"]/g, '\\$&')}"`;
+}
+
+type LiteralFilter = Extract<
+  TableFilter<string>,
+  { operator: 'contains' | 'startsWith' | 'endsWith' }
+>;
+
+export function isLiteralFilter(
+  filter: TableFilter<string>,
+): filter is LiteralFilter {
+  const { operator } = filter;
+  return (
+    operator === 'contains' ||
+    operator === 'startsWith' ||
+    operator === 'endsWith'
+  );
+}
+
+function encodeLiteral(filter: LiteralFilter): string {
+  const { column, operator, value, caseSensitive = true } = filter;
+  const text = checkPattern(value);
+  if (typeof caseSensitive !== 'boolean') {
+    throw new TypeError('Expected a boolean caseSensitive option.');
+  }
+
+  // Escape PostgreSQL regex syntax first, then the PostgREST AND expression.
+  // LIKE cannot represent a literal *, since PostgREST translates it to %.
+  const literal = text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const start = operator === 'startsWith' ? '^' : '';
+  const end = operator === 'endsWith' ? '$' : '';
+  const pattern = text === '' ? '^' : start + literal + end;
+  const match = caseSensitive ? 'match' : 'imatch';
+  return `${column}.${match}.${quoteFilterValue(pattern)}`;
+}
+
+function checkPattern(value: string): string {
+  // URLSearchParams replaces unpaired surrogates, and PostgreSQL rejects NUL.
+  if (typeof value !== 'string' || /[\u0000\uD800-\uDFFF]/u.test(value)) {
+    throw new TypeError('Expected a valid Unicode text pattern without NUL.');
+  }
+  return value;
+}
+
+function encodeFilter(filter: TableFilter<string>): string {
+  const { column, operator, value } = filter;
   checkIdentifier(column);
+  if (isLiteralFilter(filter)) {
+    return encodeLiteral(filter);
+  }
+  if (operator === 'like' || operator === 'ilike') {
+    return `${column}.${operator}.${quoteFilterValue(checkPattern(value))}`;
+  }
   if (operator === 'is') {
     if (value !== null && typeof value !== 'boolean') {
       throw new TypeError('Expected a null or boolean IS filter.');
@@ -22,8 +70,7 @@ function encodeFilter({
     throw new TypeError('Unsupported table filter operator.');
   }
   if (typeof value === 'string') {
-    const quoted = value.replace(/[\\"]/g, '\\$&');
-    return `${column}.${operator}."${quoted}"`;
+    return `${column}.${operator}.${quoteFilterValue(value)}`;
   }
   if (typeof value === 'boolean' || Number.isFinite(value)) {
     return `${column}.${operator}.${value}`;

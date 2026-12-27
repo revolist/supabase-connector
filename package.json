@@ -1,6 +1,6 @@
 {
   "name": "@revolist/supabase-connector",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Typed Supabase Data API adapter for editable tables",
   "license": "MIT",
   "type": "module",
@@ -13,7 +13,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "engines": {
     "node": "^22.12.0 || >=24"
@@ -21,6 +22,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run src",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test:integration": "pnpm build && node --test tests/integration/patterns.test.mjs",
     "prepack": "pnpm build"
   },
   "devDependencies": {

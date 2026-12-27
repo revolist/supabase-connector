@@ -2,6 +2,7 @@ import {
   addFilters,
   addPage,
   checkIdentifier,
+  isLiteralFilter,
   readTotal,
 } from './postgrest-query.js';
 import type {
@@ -239,6 +240,20 @@ function createTableWrites<
   };
 }
 
+function describeLiteralError(error: SupabaseConnectorError): void {
+  // PostgREST 9 returned a message and details without a structured code.
+  const legacyParseError =
+    error.status === 400 &&
+    error.code === undefined &&
+    /failed to parse/i.test(error.message);
+  if (error.code === 'PGRST100' || legacyParseError) {
+    error.message = `Literal text filters require PostgREST 10 or later with match/imatch support. ${error.message}`;
+  }
+  if (error.code === '0A000') {
+    error.message = `The backend does not support this literal text query with the configured column or collation. ${error.message}`;
+  }
+}
+
 async function requestPage<Row>(
   request: ReturnType<typeof createRequest>,
   endpoint: URL,
@@ -256,7 +271,11 @@ async function requestPage<Row>(
     return { data: [], total };
   }
   if (!response.ok) {
-    throw await responseError(response);
+    const error = await responseError(response);
+    if (query.filters?.some(isLiteralFilter)) {
+      describeLiteralError(error);
+    }
+    throw error;
   }
   const data = await readRows<Row>(response);
   if (
